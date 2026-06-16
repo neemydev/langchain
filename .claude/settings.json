@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uv --version)",
+      "Bash(uv run *)",
+      "Read(//tmp/**)",
+      "Bash(curl -s http://127.0.0.1:8000/products)",
+      "Bash(python3 -m json.tool)",
+      "Bash(pkill -f \"uvicorn backend.main\")"
+    ]
+  }
+}

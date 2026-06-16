@@ -1,0 +1,26 @@
+[
+  {
+    "id": 1,
+    "name": "Mechanical Key",
+    "price": 89.99,
+    "stock": 120
+  },
+  {
+    "id": 2,
+    "name": "Wireless Mouse",
+    "price": 24.5,
+    "stock": 40
+  },
+  {
+    "id": 3,
+    "name": "USB-C Hub",
+    "price": 34.0,
+    "stock": 7
+  },
+  {
+    "name": "HP Laptop",
+    "price": 890.99,
+    "stock": 4,
+    "id": 4
+  }
+]

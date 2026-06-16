@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>E-commerce Sales Agent — Architecture &amp; Data Flow</title>
+<style>
+  :root{
+    --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --soft:#f8fafc;
+    --indigo:#4f46e5; --indigo-soft:#eef2ff; --teal:#0d9488; --teal-soft:#ecfdf5;
+    --amber:#b45309; --amber-soft:#fffbeb; --rose:#be123c; --rose-soft:#fff1f2;
+    --slate:#334155; --slate-soft:#f1f5f9;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-print-color-adjust:exact; print-color-adjust:exact;}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:var(--ink); margin:0; line-height:1.55; font-size:13.5px;
+  }
+  .page{padding:46px 54px; max-width:920px; margin:0 auto;}
+  .break{page-break-before:always;}
+  h1{font-size:30px; margin:0 0 6px; letter-spacing:-.5px;}
+  h2{font-size:20px; margin:34px 0 12px; padding-bottom:6px; border-bottom:2px solid var(--line); letter-spacing:-.3px;}
+  h3{font-size:15px; margin:20px 0 8px; color:var(--slate);}
+  p{margin:8px 0;}
+  code{background:var(--slate-soft); padding:1.5px 5px; border-radius:4px; font-family:"SF Mono",Menlo,Consolas,monospace; font-size:12px;}
+  pre{background:#0f172a; color:#e2e8f0; padding:14px 16px; border-radius:8px; overflow:auto; font-size:11.5px; line-height:1.5; font-family:"SF Mono",Menlo,Consolas,monospace;}
+  pre .k{color:#c4b5fd} pre .s{color:#86efac} pre .c{color:#64748b} pre .n{color:#fca5a5}
+  .lead{color:var(--muted); font-size:14px;}
+  .meta{color:var(--muted); font-size:12px; margin-top:4px;}
+  .tag{display:inline-block; background:var(--indigo-soft); color:var(--indigo); border-radius:20px; padding:3px 12px; font-size:11px; font-weight:600; margin:2px 4px 2px 0;}
+  table{border-collapse:collapse; width:100%; margin:12px 0; font-size:12.5px;}
+  th,td{border:1px solid var(--line); padding:7px 10px; text-align:left; vertical-align:top;}
+  th{background:var(--slate-soft); font-weight:600;}
+  .callout{border-left:4px solid var(--indigo); background:var(--indigo-soft); padding:10px 14px; border-radius:0 8px 8px 0; margin:14px 0;}
+  .callout.warn{border-color:var(--amber); background:var(--amber-soft);}
+  .callout.good{border-color:var(--teal); background:var(--teal-soft);}
+  ul{margin:8px 0 8px 0; padding-left:20px;} li{margin:4px 0;}
+  .cols{display:flex; gap:16px;} .cols>div{flex:1;}
+  .card{border:1px solid var(--line); border-radius:10px; padding:14px 16px; background:#fff;}
+  .pill{font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.5px; padding:2px 8px; border-radius:5px;}
+  .footer{margin-top:28px; padding-top:12px; border-top:1px solid var(--line); color:var(--muted); font-size:11px; display:flex; justify-content:space-between;}
+  svg{width:100%; height:auto; display:block;}
+  .legend{font-size:11px; color:var(--muted); margin-top:6px;}
+  .num{display:inline-flex; width:20px; height:20px; border-radius:50%; background:var(--indigo); color:#fff; font-size:11px; font-weight:700; align-items:center; justify-content:center; margin-right:6px;}
+</style>
+</head>
+<body>
+
+<!-- ============ COVER ============ -->
+<div class="page">
+  <div style="margin-top:30px;">
+    <span class="tag">Architecture Design</span>
+    <span class="tag" style="background:var(--teal-soft);color:var(--teal)">Approach A · Single Agent + Tools</span>
+  </div>
+  <h1>E-commerce Sales Agent</h1>
+  <p class="lead">A conversational, multi-capability sales agent that answers store queries from a knowledge base, silently captures &amp; scores leads, and logs complaints as support tickets — built on LangChain 1.x <code>create_agent</code> over LangGraph.</p>
+  <p class="meta">Version 1.0 · 2026-06-16 · Stack: FastAPI · LangChain 1.x · LangGraph 1.x · Qdrant · Postgres · Anthropic/OpenAI</p>
+
+  <h2>Executive summary</h2>
+  <p>A single agent runs the conversation and decides — turn by turn — whether to retrieve from the knowledge base, search the product catalog, or log a complaint ticket. Lead capture happens on a <strong>silent side-channel</strong> that never appears in the reply. All conversation, lead, and ticket data lives in <strong>Postgres</strong>, which also backs the admin panel where human agents monitor and can reply manually. Retrieval is wrapped in a <strong>Retrieval Quality Layer</strong> (filter → over-fetch → rerank → threshold) that guarantees lean, relevant context instead of dumping a fixed top-k of noisy chunks.</p>
+
+  <div class="cols">
+    <div class="card"><span class="pill" style="background:var(--indigo-soft);color:var(--indigo)">RAG choice</span>
+      <p style="margin:8px 0 0">Agentic RAG with <strong>hybrid retrieval</strong> (vector + metadata filter) over Qdrant. Two retrievers: <code>policies</code> and <code>products</code>. No Self-RAG/CRAG loop in v1.</p></div>
+    <div class="card"><span class="pill" style="background:var(--teal-soft);color:var(--teal)">Architecture</span>
+      <p style="margin:8px 0 0">Single <code>create_agent</code> with 4 tools + an async lead-extraction pass. Postgres checkpointer for persisted memory.</p></div>
+  </div>
+
+  <h2>Capabilities</h2>
+  <table>
+    <tr><th>Capability</th><th>Visible to user?</th><th>Mechanism</th><th>Store</th></tr>
+    <tr><td>Answer policy/FAQ &amp; product questions</td><td>Yes (the conversation)</td><td>Retrieval tools</td><td>Qdrant</td></tr>
+    <tr><td>Capture leads with priority</td><td><strong style="color:var(--rose)">No — silent</strong></td><td>Async post-turn extractor</td><td>Postgres</td></tr>
+    <tr><td>Log complaints as tickets</td><td><strong style="color:var(--teal)">Yes — must confirm</strong></td><td><code>create_ticket</code> tool</td><td>Postgres</td></tr>
+    <tr><td>Stay on-topic, sales-first</td><td>Yes (persona)</td><td>System prompt guardrail</td><td>—</td></tr>
+  </table>
+
+  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow</span><span>Page 1</span></div>
+</div>
+
+<!-- ============ SYSTEM ARCHITECTURE ============ -->
+<div class="page break">
+  <h2>1 · System architecture</h2>
+  <p>Five layers: the <strong>channel</strong> (web chat widget), the <strong>API</strong> (FastAPI), the <strong>agent runtime</strong>, the <strong>retrieval &amp; background services</strong>, and the <strong>data stores</strong>. Human operators read/write through the admin panel against Postgres.</p>
+
+  <svg viewBox="0 0 900 600" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="12">
+    <defs>
+      <marker id="arr" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#64748b"/></marker>
+      <marker id="arrI" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#4f46e5"/></marker>
+    </defs>
+
+    <!-- Channel -->
+    <rect x="30" y="30" width="200" height="92" rx="10" fill="#eef2ff" stroke="#4f46e5"/>
+    <text x="130" y="52" text-anchor="middle" font-weight="700" fill="#4f46e5">Web Chat Widget</text>
+    <text x="130" y="72" text-anchor="middle" fill="#475569">Intake form (start of session)</text>
+    <text x="130" y="89" text-anchor="middle" fill="#475569">name* · email* · phone?</text>
+    <text x="130" y="108" text-anchor="middle" fill="#475569">streaming chat UI</text>
+
+    <!-- Admin panel -->
+    <rect x="670" y="30" width="200" height="92" rx="10" fill="#f1f5f9" stroke="#334155"/>
+    <text x="770" y="52" text-anchor="middle" font-weight="700" fill="#334155">Admin Panel</text>
+    <text x="770" y="72" text-anchor="middle" fill="#475569">monitor conversations</text>
+    <text x="770" y="89" text-anchor="middle" fill="#475569">manual human replies</text>
+    <text x="770" y="108" text-anchor="middle" fill="#475569">view leads · tickets</text>
+
+    <!-- FastAPI -->
+    <rect x="30" y="160" width="840" height="64" rx="10" fill="#fff" stroke="#94a3b8"/>
+    <text x="450" y="184" text-anchor="middle" font-weight="700">FastAPI Backend</text>
+    <text x="450" y="205" text-anchor="middle" fill="#475569">POST /chat (SSE stream) · GET /admin/conversations · POST /admin/reply · auth &amp; session</text>
+
+    <!-- Agent runtime -->
+    <rect x="30" y="262" width="540" height="190" rx="10" fill="#fafafa" stroke="#4f46e5" stroke-width="1.5"/>
+    <text x="50" y="286" font-weight="700" fill="#4f46e5">Agent Runtime — create_agent (LangGraph)</text>
+    <text x="50" y="305" fill="#475569" font-size="11">System prompt: sales persona · scope guardrail · complaint-confirm rule</text>
+
+    <!-- tools -->
+    <rect x="50" y="320" width="240" height="50" rx="8" fill="#ecfdf5" stroke="#0d9488"/>
+    <text x="170" y="340" text-anchor="middle" font-weight="600" fill="#0d9488">search_policies</text>
+    <text x="170" y="357" text-anchor="middle" fill="#475569" font-size="11">FAQ / policy KB</text>
+
+    <rect x="310" y="320" width="240" height="50" rx="8" fill="#ecfdf5" stroke="#0d9488"/>
+    <text x="430" y="340" text-anchor="middle" font-weight="600" fill="#0d9488">search_products</text>
+    <text x="430" y="357" text-anchor="middle" fill="#475569" font-size="11">hybrid: vector + filters</text>
+
+    <rect x="50" y="382" width="240" height="50" rx="8" fill="#fff1f2" stroke="#be123c"/>
+    <text x="170" y="402" text-anchor="middle" font-weight="600" fill="#be123c">create_ticket</text>
+    <text x="170" y="419" text-anchor="middle" fill="#475569" font-size="11">complaint → Postgres</text>
+
+    <rect x="310" y="382" width="240" height="50" rx="8" fill="#f1f5f9" stroke="#334155"/>
+    <text x="430" y="402" text-anchor="middle" font-weight="600" fill="#334155">lookup_ticket / customer</text>
+    <text x="430" y="419" text-anchor="middle" fill="#475569" font-size="11">read prior context</text>
+
+    <!-- Retrieval quality layer -->
+    <rect x="600" y="262" width="270" height="92" rx="10" fill="#fffbeb" stroke="#b45309"/>
+    <text x="735" y="284" text-anchor="middle" font-weight="700" fill="#b45309">Retrieval Quality Layer</text>
+    <text x="735" y="304" text-anchor="middle" fill="#475569" font-size="11">metadata filter → over-fetch k=20</text>
+    <text x="735" y="320" text-anchor="middle" fill="#475569" font-size="11">→ rerank → score-threshold</text>
+    <text x="735" y="336" text-anchor="middle" fill="#475569" font-size="11">→ return ≤ N relevant chunks</text>
+
+    <!-- Lead extractor -->
+    <rect x="600" y="372" width="270" height="80" rx="10" fill="#fff1f2" stroke="#be123c" stroke-dasharray="5 4"/>
+    <text x="735" y="394" text-anchor="middle" font-weight="700" fill="#be123c">Silent Lead Extractor</text>
+    <text x="735" y="414" text-anchor="middle" fill="#475569" font-size="11">async post-turn · structured</text>
+    <text x="735" y="430" text-anchor="middle" fill="#475569" font-size="11">extraction → hybrid scoring</text>
+    <text x="735" y="446" text-anchor="middle" fill="#475569" font-size="11" font-style="italic">never touches the reply</text>
+
+    <!-- Stores -->
+    <rect x="30" y="492" width="400" height="80" rx="10" fill="#eff6ff" stroke="#2563eb"/>
+    <text x="230" y="514" text-anchor="middle" font-weight="700" fill="#2563eb">Qdrant (vector DB)</text>
+    <text x="230" y="534" text-anchor="middle" fill="#475569" font-size="11">collection: policies (semantic)</text>
+    <text x="230" y="551" text-anchor="middle" fill="#475569" font-size="11">collection: products (vector + metadata)</text>
+
+    <rect x="470" y="492" width="400" height="80" rx="10" fill="#eff6ff" stroke="#2563eb"/>
+    <text x="670" y="514" text-anchor="middle" font-weight="700" fill="#2563eb">Postgres</text>
+    <text x="670" y="534" text-anchor="middle" fill="#475569" font-size="11">leads · tickets · conversations · messages</text>
+    <text x="670" y="551" text-anchor="middle" fill="#475569" font-size="11">+ LangGraph checkpointer (agent memory)</text>
+
+    <!-- arrows -->
+    <line x1="130" y1="122" x2="130" y2="158" stroke="#4f46e5" marker-end="url(#arrI)"/>
+    <line x1="770" y1="122" x2="770" y2="158" stroke="#334155" marker-end="url(#arr)"/>
+    <line x1="300" y1="224" x2="300" y2="260" stroke="#4f46e5" marker-end="url(#arrI)"/>
+    <line x1="555" y1="345" x2="598" y2="320" stroke="#b45309" marker-end="url(#arr)"/>
+    <line x1="570" y1="410" x2="598" y2="410" stroke="#be123c" marker-end="url(#arr)"/>
+    <line x1="735" y1="354" x2="735" y2="370" stroke="#b45309" marker-end="url(#arr)"/>
+    <line x1="735" y1="354" x2="430" y2="490" stroke="#2563eb" marker-end="url(#arr)" opacity=".5"/>
+    <line x1="300" y1="452" x2="300" y2="490" stroke="#2563eb" marker-end="url(#arr)"/>
+    <line x1="735" y1="452" x2="670" y2="490" stroke="#2563eb" marker-end="url(#arr)"/>
+    <line x1="770" y1="122" x2="670" y2="491" stroke="#334155" opacity=".35" marker-end="url(#arr)"/>
+  </svg>
+  <p class="legend">Solid indigo = request path · dashed rose = silent side-channel (invisible to user) · blue = persistence · grey = human operators.</p>
+
+  <div class="callout"><strong>Why a single agent (Approach A)?</strong> Only three real capabilities, and "answer questions" and "sell" are one persona — the agent's tool-loop is the right altitude. A multi-agent supervisor would add a routing LLM call (latency + cost) for no gain. Because <code>create_agent</code> is LangGraph underneath, the complaint flow can later be promoted into a structured subgraph without a rewrite.</p>
+
+  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow</span><span>Page 2</span></div>
+</div>
+
+<!-- ============ DATA FLOWS ============ -->
+<div class="page break">
+  <h2>2 · Data flows</h2>
+
+  <h3>Flow A — Knowledge-base / product Q&amp;A (the conversation)</h3>
+  <svg viewBox="0 0 900 130" font-size="11.5">
+    <defs><marker id="a2" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#4f46e5"/></marker></defs>
+    <g>
+      <rect x="8"  y="40" width="118" height="46" rx="8" fill="#eef2ff" stroke="#4f46e5"/><text x="67" y="60" text-anchor="middle">User message</text><text x="67" y="76" text-anchor="middle" fill="#475569">via widget</text>
+      <rect x="156" y="40" width="118" height="46" rx="8" fill="#fafafa" stroke="#4f46e5"/><text x="215" y="60" text-anchor="middle">Agent decides</text><text x="215" y="76" text-anchor="middle" fill="#475569">retrieve?</text>
+      <rect x="304" y="40" width="118" height="46" rx="8" fill="#ecfdf5" stroke="#0d9488"/><text x="363" y="60" text-anchor="middle">search tool</text><text x="363" y="76" text-anchor="middle" fill="#475569">+ filters</text>
+      <rect x="452" y="40" width="128" height="46" rx="8" fill="#fffbeb" stroke="#b45309"/><text x="516" y="60" text-anchor="middle">Quality Layer</text><text x="516" y="76" text-anchor="middle" fill="#475569">rerank+threshold</text>
+      <rect x="610" y="40" width="118" height="46" rx="8" fill="#fafafa" stroke="#4f46e5"/><text x="669" y="60" text-anchor="middle">Generate</text><text x="669" y="76" text-anchor="middle" fill="#475569">grounded answer</text>
+      <rect x="758" y="40" width="134" height="46" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="825" y="58" text-anchor="middle">Stream + persist</text><text x="825" y="74" text-anchor="middle" fill="#475569">messages → PG</text>
+      <line x1="126" y1="63" x2="154" y2="63" stroke="#4f46e5" marker-end="url(#a2)"/>
+      <line x1="274" y1="63" x2="302" y2="63" stroke="#4f46e5" marker-end="url(#a2)"/>
+      <line x1="422" y1="63" x2="450" y2="63" stroke="#4f46e5" marker-end="url(#a2)"/>
+      <line x1="580" y1="63" x2="608" y2="63" stroke="#4f46e5" marker-end="url(#a2)"/>
+      <line x1="728" y1="63" x2="756" y2="63" stroke="#4f46e5" marker-end="url(#a2)"/>
+      <text x="450" y="22" text-anchor="middle" fill="#475569">Multi-hop: the agent may loop tool → answer → tool again until it has enough context.</text>
+    </g>
+  </svg>
+
+  <h3>Flow B — Silent lead capture (side-channel, invisible to the user)</h3>
+  <svg viewBox="0 0 900 120" font-size="11.5">
+    <defs><marker id="a3" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#be123c"/></marker></defs>
+    <rect x="8"   y="34" width="150" height="48" rx="8" fill="#fff1f2" stroke="#be123c"/><text x="83" y="54" text-anchor="middle">After each turn</text><text x="83" y="70" text-anchor="middle" fill="#475569">fire async task</text>
+    <rect x="190" y="34" width="170" height="48" rx="8" fill="#fff1f2" stroke="#be123c"/><text x="275" y="54" text-anchor="middle">LLM structured</text><text x="275" y="70" text-anchor="middle" fill="#475569">extract signals</text>
+    <rect x="392" y="34" width="180" height="48" rx="8" fill="#fff1f2" stroke="#be123c"/><text x="482" y="54" text-anchor="middle">Code: hybrid score</text><text x="482" y="70" text-anchor="middle" fill="#475569">→ High/Med/Low</text>
+    <rect x="604" y="34" width="170" height="48" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="689" y="54" text-anchor="middle">Upsert lead</text><text x="689" y="70" text-anchor="middle" fill="#475569">Postgres</text>
+    <rect x="806" y="34" width="86" height="48" rx="8" fill="#f1f5f9" stroke="#334155"/><text x="849" y="54" text-anchor="middle">Admin</text><text x="849" y="70" text-anchor="middle" fill="#475569">panel</text>
+    <line x1="158" y1="58" x2="188" y2="58" stroke="#be123c" marker-end="url(#a3)"/>
+    <line x1="360" y1="58" x2="390" y2="58" stroke="#be123c" marker-end="url(#a3)"/>
+    <line x1="572" y1="58" x2="602" y2="58" stroke="#be123c" marker-end="url(#a3)"/>
+    <line x1="774" y1="58" x2="804" y2="58" stroke="#334155" marker-end="url(#a3)"/>
+    <text x="400" y="20" text-anchor="middle" fill="#be123c" font-style="italic">Runs off the reply path → the customer is never told their info was recorded.</text>
+    <text x="400" y="105" text-anchor="middle" fill="#475569">Signals: buying intent, budget, product interest, timeline, repeat questions, contact completeness.</text>
+  </svg>
+
+  <h3>Flow C — Complaint → ticket (must confirm to the user)</h3>
+  <svg viewBox="0 0 900 120" font-size="11.5">
+    <defs><marker id="a4" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0d9488"/></marker></defs>
+    <rect x="8"   y="34" width="150" height="48" rx="8" fill="#eef2ff" stroke="#4f46e5"/><text x="83" y="54" text-anchor="middle">Complaint detected</text><text x="83" y="70" text-anchor="middle" fill="#475569">agent reasons</text>
+    <rect x="190" y="34" width="170" height="48" rx="8" fill="#fafafa" stroke="#4f46e5"/><text x="275" y="54" text-anchor="middle">Gather details</text><text x="275" y="70" text-anchor="middle" fill="#475569">ask for phone if needed</text>
+    <rect x="392" y="34" width="160" height="48" rx="8" fill="#fff1f2" stroke="#be123c"/><text x="472" y="54" text-anchor="middle">create_ticket</text><text x="472" y="70" text-anchor="middle" fill="#475569">priority + category</text>
+    <rect x="584" y="34" width="150" height="48" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="659" y="54" text-anchor="middle">Insert ticket</text><text x="659" y="70" text-anchor="middle" fill="#475569">Postgres</text>
+    <rect x="766" y="34" width="126" height="48" rx="8" fill="#ecfdf5" stroke="#0d9488"/><text x="829" y="54" text-anchor="middle">Confirm to user</text><text x="829" y="70" text-anchor="middle" fill="#475569">"#123 logged"</text>
+    <line x1="158" y1="58" x2="188" y2="58" stroke="#4f46e5" marker-end="url(#a4)"/>
+    <line x1="360" y1="58" x2="390" y2="58" stroke="#4f46e5" marker-end="url(#a4)"/>
+    <line x1="552" y1="58" x2="582" y2="58" stroke="#be123c" marker-end="url(#a4)"/>
+    <line x1="734" y1="58" x2="764" y2="58" stroke="#2563eb" marker-end="url(#a4)"/>
+    <text x="450" y="20" text-anchor="middle" fill="#0d9488" font-style="italic">Opposite of lead capture: this flow is explicit — the agent must tell the customer the team will respond.</text>
+  </svg>
+
+  <div class="callout good"><strong>The defining design rule.</strong> Lead capture is a <strong>side-channel</strong> (Flow B), not a tool — so the model can't accidentally announce it. Complaints are an <strong>explicit tool</strong> (Flow C) with a mandatory confirmation. Same data store, opposite visibility.</div>
+
+  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow</span><span>Page 3</span></div>
+</div>
+
+<!-- ============ RETRIEVAL QUALITY ============ -->
+<div class="page break">
+  <h2>3 · Retrieval Quality Layer</h2>
+  <p>Fixed <code>top_k=10</code> sends ~5000 tokens to answer a 250-token refund question — most of it noise. Every retrieval tool routes through this layer so the agent only ever sees lean, relevant context.</p>
+
+  <svg viewBox="0 0 900 92" font-size="11.5">
+    <defs><marker id="a5" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#b45309"/></marker></defs>
+    <rect x="8"   y="26" width="150" height="46" rx="8" fill="#fffbeb" stroke="#b45309"/><text x="83" y="46" text-anchor="middle">Metadata filter</text><text x="83" y="62" text-anchor="middle" fill="#475569">doc_type, topic</text>
+    <rect x="190" y="26" width="150" height="46" rx="8" fill="#fffbeb" stroke="#b45309"/><text x="265" y="46" text-anchor="middle">Over-fetch</text><text x="265" y="62" text-anchor="middle" fill="#475569">vector k=20</text>
+    <rect x="372" y="26" width="150" height="46" rx="8" fill="#fffbeb" stroke="#b45309"/><text x="447" y="46" text-anchor="middle">Rerank</text><text x="447" y="62" text-anchor="middle" fill="#475569">cross-encoder</text>
+    <rect x="554" y="26" width="170" height="46" rx="8" fill="#fffbeb" stroke="#b45309"/><text x="639" y="46" text-anchor="middle">Score threshold</text><text x="639" y="62" text-anchor="middle" fill="#475569">drop &lt; 0.5</text>
+    <rect x="756" y="26" width="136" height="46" rx="8" fill="#ecfdf5" stroke="#0d9488"/><text x="824" y="46" text-anchor="middle">Return ≤ N</text><text x="824" y="62" text-anchor="middle" fill="#475569">~1–3 chunks</text>
+    <line x1="158" y1="49" x2="188" y2="49" stroke="#b45309" marker-end="url(#a5)"/>
+    <line x1="340" y1="49" x2="370" y2="49" stroke="#b45309" marker-end="url(#a5)"/>
+    <line x1="522" y1="49" x2="552" y2="49" stroke="#b45309" marker-end="url(#a5)"/>
+    <line x1="724" y1="49" x2="754" y2="49" stroke="#b45309" marker-end="url(#a5)"/>
+  </svg>
+
+  <h3>Fixes, in impact order</h3>
+  <table>
+    <tr><th>#</th><th>Technique</th><th>Effect</th><th>Cost</th></tr>
+    <tr><td>1</td><td>Score threshold + small cap (drop fixed k)</td><td>Returns only docs above the bar — 1–2 for a focused question</td><td>~free</td></tr>
+    <tr><td>2</td><td>Over-fetch (k=20) → rerank → keep top 3</td><td>Precision ~30% → ~80%+; cross-encoder beats cosine</td><td>1 rerank call</td></tr>
+    <tr><td>3</td><td>Metadata routing (doc_type / topic)</td><td>Distractors never enter the candidate pool</td><td>~free (indexing)</td></tr>
+    <tr><td>4</td><td>Right-size chunks (by section, not 1000-char)</td><td>One chunk fully answers — stops needing 10</td><td>re-index</td></tr>
+    <tr><td>5</td><td>Separate collections (policies vs products)</td><td>No cross-contamination</td><td>~free</td></tr>
+    <tr><td>6</td><td>LLM relevance grader (the CRAG step)</td><td>Auditable yes/no filter — only if 1–5 insufficient</td><td>1 LLM call/doc</td></tr>
+  </table>
+  <div class="callout"><strong>v1 recommendation:</strong> ship <strong>1 + 3 + 4 + 5</strong> immediately (near-zero cost, removes ~80% of waste); add <strong>2 (reranker)</strong> for the product catalog. Defer <strong>6</strong> until the eval set proves it's needed.</div>
+
+  <h3>How to measure (so you tune, not guess)</h3>
+  <div class="cols">
+    <div class="card"><span class="pill" style="background:var(--indigo-soft);color:var(--indigo)">Offline</span>
+      <p style="margin:8px 0 0">30–50 rows of <code>{question → correct_doc_id}</code>. Compute <strong>hit-rate@k</strong>, <strong>MRR/nDCG</strong>, RAGAS <strong>context precision/recall</strong>. Sweep k &amp; threshold against it.</p></div>
+    <div class="card"><span class="pill" style="background:var(--teal-soft);color:var(--teal)">Online</span>
+      <p style="margin:8px 0 0">LangSmith <strong>retriever traces</strong> log query→doc_ids→scores→tokens. Track <strong>retrieval precision</strong> (relevant/retrieved) and <strong>context efficiency</strong> (answer tokens / context tokens).</p></div>
+  </div>
+
+  <pre><span class="c"># Each retrieval tool wraps this layer (illustrative)</span>
+base = vector_store.as_retriever(search_kwargs={<span class="s">"k"</span>: <span class="n">20</span>,
+        <span class="s">"filter"</span>: {<span class="s">"doc_type"</span>: <span class="s">"policy"</span>, <span class="s">"topic"</span>: topic}})
+retriever = ContextualCompressionRetriever(
+    base_compressor=CohereRerank(top_n=<span class="n">3</span>),   <span class="c"># rerank → keep best 3</span>
+    base_retriever=base,
+)
+<span class="c"># or, threshold-only quick win:</span>
+vector_store.as_retriever(search_type=<span class="s">"similarity_score_threshold"</span>,
+    search_kwargs={<span class="s">"score_threshold"</span>: <span class="n">0.5</span>, <span class="s">"k"</span>: <span class="n">6</span>})</pre>
+
+  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow</span><span>Page 4</span></div>
+</div>
+
+<!-- ============ DATA MODEL + STACK + PHASES ============ -->
+<div class="page break">
+  <h2>4 · Data model (Postgres)</h2>
+  <table>
+    <tr><th>Table</th><th>Key columns</th><th>Notes</th></tr>
+    <tr><td><code>conversations</code></td><td>id, session_id, customer_email, customer_name, phone, status, ai_enabled, created_at</td><td><code>ai_enabled</code> lets the panel mute the bot for a thread (cheap future handoff)</td></tr>
+    <tr><td><code>messages</code></td><td>id, conversation_id, role, content, tool_calls, created_at</td><td>Source of truth for the admin panel; humans append rows here</td></tr>
+    <tr><td><code>leads</code></td><td>id, conversation_id, email, name, phone, interest, signals(jsonb), priority, score, updated_at</td><td>Upserted silently by the lead extractor (Flow B)</td></tr>
+    <tr><td><code>tickets</code></td><td>id, conversation_id, customer_contact, category, priority, description, status, created_at</td><td>Created by <code>create_ticket</code> (Flow C); confirmed to user</td></tr>
+    <tr><td><code>checkpoints</code></td><td>(LangGraph-managed)</td><td>Agent working memory, keyed by conversation/thread id</td></tr>
+  </table>
+  <div class="callout warn"><strong>Memory model:</strong> the LangGraph Postgres checkpointer holds the agent's working state; your own <code>messages</code> table is the canonical, admin-readable transcript. Persist each turn to both (or derive the transcript from thread state). Since human handoff is "no special handling," nothing more is needed in v1.</div>
+
+  <h2>5 · Technology stack</h2>
+  <p>
+    <span class="tag">FastAPI (SSE streaming)</span>
+    <span class="tag">LangChain 1.x · create_agent</span>
+    <span class="tag">LangGraph 1.x · Postgres checkpointer</span>
+    <span class="tag">Qdrant · langchain-qdrant</span>
+    <span class="tag">Postgres</span>
+    <span class="tag">Anthropic / OpenAI</span>
+    <span class="tag">Reranker (Cohere / FlashRank)</span>
+    <span class="tag">LangSmith (tracing + eval)</span>
+    <span class="tag">RAGAS (offline eval)</span>
+  </p>
+  <p class="meta">All core packages already present in <code>pyproject.toml</code>. New: a reranker package and RAGAS for evaluation.</p>
+
+  <h2>6 · Build phases</h2>
+  <table>
+    <tr><th>Phase</th><th>Deliverable</th></tr>
+    <tr><td><span class="num">1</span>Foundations</td><td>Postgres schema + migrations; chunk &amp; index policies/products into Qdrant (sectioned chunking, metadata tags)</td></tr>
+    <tr><td><span class="num">2</span>Retrieval tools</td><td><code>search_policies</code> &amp; <code>search_products</code> with the Retrieval Quality Layer (filter→over-fetch→rerank→threshold)</td></tr>
+    <tr><td><span class="num">3</span>Agent core</td><td><code>create_agent</code> + system prompt (persona, scope guardrail) + checkpointer; FastAPI SSE <code>/chat</code></td></tr>
+    <tr><td><span class="num">4</span>Complaints</td><td><code>create_ticket</code> / <code>lookup_ticket</code> tools + confirmation behavior (Flow C)</td></tr>
+    <tr><td><span class="num">5</span>Silent leads</td><td>Async post-turn extractor: structured extraction → hybrid scoring → upsert (Flow B)</td></tr>
+    <tr><td><span class="num">6</span>Eval &amp; observe</td><td>LangSmith tracing; offline retrieval eval set; precision/efficiency dashboards</td></tr>
+  </table>
+
+  <div class="callout"><strong>Next step:</strong> turn these phases into a detailed, test-first implementation plan (one task per deliverable) before writing code.</div>
+
+  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow · Approach A</span><span>Page 5</span></div>
+</div>
+
+</body>
+</html>
