@@ -1046,6 +1046,7 @@ dependencies = [
     { name = "langchain-qdrant" },
     { name = "langchain-tavily" },
     { name = "pip" },
+    { name = "pydantic" },
     { name = "python-dotenv" },
 ]
 
@@ -1061,6 +1062,7 @@ requires-dist = [
     { name = "langchain-qdrant", specifier = ">=1.1.0" },
     { name = "langchain-tavily", specifier = ">=0.2.18" },
     { name = "pip", specifier = ">=26.1" },
+    { name = "pydantic", specifier = ">=2.13.3" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
 ]
 
