@@ -54,14 +54,14 @@
   </div>
   <h1>E-commerce Sales Agent</h1>
   <p class="lead">A conversational, multi-capability sales agent that answers store queries from a knowledge base, silently captures &amp; scores leads, and logs complaints as support tickets — built on LangChain 1.x <code>create_agent</code> over LangGraph.</p>
-  <p class="meta">Version 1.0 · 2026-06-16 · Stack: FastAPI · LangChain 1.x · LangGraph 1.x · Qdrant · Postgres · Anthropic/OpenAI</p>
+  <p class="meta">Version 1.1 · 2026-06-17 · Stack: FastAPI · LangChain 1.x · LangGraph 1.x · ParadeDB (Postgres + pg_search + pgvector) · Cohere · Anthropic</p>
 
   <h2>Executive summary</h2>
   <p>A single agent runs the conversation and decides — turn by turn — whether to retrieve from the knowledge base, search the product catalog, or log a complaint ticket. Lead capture happens on a <strong>silent side-channel</strong> that never appears in the reply. All conversation, lead, and ticket data lives in <strong>Postgres</strong>, which also backs the admin panel where human agents monitor and can reply manually. Retrieval is wrapped in a <strong>Retrieval Quality Layer</strong> (filter → over-fetch → rerank → threshold) that guarantees lean, relevant context instead of dumping a fixed top-k of noisy chunks.</p>
 
   <div class="cols">
     <div class="card"><span class="pill" style="background:var(--indigo-soft);color:var(--indigo)">RAG choice</span>
-      <p style="margin:8px 0 0">Agentic RAG with <strong>hybrid retrieval</strong> (vector + metadata filter) over Qdrant. Two retrievers: <code>policies</code> and <code>products</code>. No Self-RAG/CRAG loop in v1.</p></div>
+      <p style="margin:8px 0 0">Agentic RAG with <strong>hybrid retrieval</strong> over a <strong>single ParadeDB store</strong> — BM25 (<code>pg_search</code>) ⊕ dense (<code>pgvector</code>), fused with RRF, plus SQL filters. One store = source of truth + lexical + semantic. No Self-RAG/CRAG loop in v1.</p></div>
     <div class="card"><span class="pill" style="background:var(--teal-soft);color:var(--teal)">Architecture</span>
       <p style="margin:8px 0 0">Single <code>create_agent</code> with 4 tools + an async lead-extraction pass. Postgres checkpointer for persisted memory.</p></div>
   </div>
@@ -69,7 +69,7 @@
   <h2>Capabilities</h2>
   <table>
     <tr><th>Capability</th><th>Visible to user?</th><th>Mechanism</th><th>Store</th></tr>
-    <tr><td>Answer policy/FAQ &amp; product questions</td><td>Yes (the conversation)</td><td>Retrieval tools</td><td>Qdrant</td></tr>
+    <tr><td>Answer policy/FAQ &amp; product questions</td><td>Yes (the conversation)</td><td>Retrieval tools</td><td>ParadeDB</td></tr>
     <tr><td>Capture leads with priority</td><td><strong style="color:var(--rose)">No — silent</strong></td><td>Async post-turn extractor</td><td>Postgres</td></tr>
     <tr><td>Log complaints as tickets</td><td><strong style="color:var(--teal)">Yes — must confirm</strong></td><td><code>create_ticket</code> tool</td><td>Postgres</td></tr>
     <tr><td>Stay on-topic, sales-first</td><td>Yes (persona)</td><td>System prompt guardrail</td><td>—</td></tr>
@@ -146,13 +146,13 @@
 
     <!-- Stores -->
     <rect x="30" y="492" width="400" height="80" rx="10" fill="#eff6ff" stroke="#2563eb"/>
-    <text x="230" y="514" text-anchor="middle" font-weight="700" fill="#2563eb">Qdrant (vector DB)</text>
-    <text x="230" y="534" text-anchor="middle" fill="#475569" font-size="11">collection: policies (semantic)</text>
-    <text x="230" y="551" text-anchor="middle" fill="#475569" font-size="11">collection: products (vector + metadata)</text>
+    <text x="230" y="514" text-anchor="middle" font-weight="700" fill="#2563eb">ParadeDB — search</text>
+    <text x="230" y="534" text-anchor="middle" fill="#475569" font-size="11">pg_search BM25 (lexical)</text>
+    <text x="230" y="551" text-anchor="middle" fill="#475569" font-size="11">pgvector dense (semantic) + SQL filters</text>
 
     <rect x="470" y="492" width="400" height="80" rx="10" fill="#eff6ff" stroke="#2563eb"/>
-    <text x="670" y="514" text-anchor="middle" font-weight="700" fill="#2563eb">Postgres</text>
-    <text x="670" y="534" text-anchor="middle" fill="#475569" font-size="11">leads · tickets · conversations · messages</text>
+    <text x="670" y="514" text-anchor="middle" font-weight="700" fill="#2563eb">ParadeDB — data + memory</text>
+    <text x="670" y="534" text-anchor="middle" fill="#475569" font-size="11">products · leads · tickets · conversations · messages</text>
     <text x="670" y="551" text-anchor="middle" fill="#475569" font-size="11">+ LangGraph checkpointer (agent memory)</text>
 
     <!-- arrows -->
@@ -285,11 +285,67 @@ vector_store.as_retriever(search_type=<span class="s">"similarity_score_threshol
   <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow</span><span>Page 4</span></div>
 </div>
 
+<!-- ============ PRODUCT RETRIEVAL + CATALOG INGESTION ============ -->
+<div class="page break">
+  <h2>4 · Product retrieval — hybrid (semantic + structured)</h2>
+  <p>A product catalog is <strong>not</strong> a semantic document: most of it is typed attributes. But a <em>conversational</em> store invites fuzzy intent — "presents for children", "a cup with images on it", "something cozy for winter" — that no <code>WHERE</code> clause captures. So product search is genuinely hybrid, and the right split is by <strong>role</strong>, not by store.</p>
+
+  <div class="cols">
+    <div class="card"><span class="pill" style="background:var(--indigo-soft);color:var(--indigo)">ParadeDB — primary search</span>
+      <p style="margin:8px 0 0"><strong>Dense + BM25 fused (RRF)</strong> with SQL filters (price, category, in_stock) on real columns. Dense (<code>pgvector</code>) catches intent ("gifts for kids"); BM25 (<code>pg_search</code>) catches exact tokens (brand, model "Moab 2", SKU); filters enforce hard limits — all in one store.</p></div>
+    <div class="card"><span class="pill" style="background:#eff6ff;color:#2563eb">Postgres — source of truth</span>
+      <p style="margin:8px 0 0">Authoritative price/stock; exact lookups (SKU), sorting &amp; aggregation ("cheapest", "how many"). After a search hit, <strong>resolve the row from Postgres</strong> so quoted price/stock is never stale.</p></div>
+  </div>
+
+  <p style="margin-top:14px">Product retrieval is <strong>three tiers</strong>, routed by query shape:</p>
+  <table>
+    <tr><th>Query</th><th>Engine</th><th>Why</th></tr>
+    <tr><td>Exact ID / SKU ("product 297896")</td><td>Postgres PK lookup — <em>not search</em></td><td>O(1), always exact; never route an ID through a ranker</td></tr>
+    <tr><td>Discovery ("Moab 2 boots under $150", "gifts for kids")</td><td><strong>ParadeDB hybrid: dense (pgvector) + BM25 (pg_search), RRF + SQL filter</strong></td><td>Dense = meaning, BM25 = exact tokens/model names</td></tr>
+    <tr><td>Truth / aggregate ("cheapest", counts, live price)</td><td>Postgres SQL</td><td>Sorting / aggregation / authoritative price·stock</td></tr>
+  </table>
+  <p style="margin-top:6px"><strong>Tools:</strong> <code>search_products(query, filters)</code> → tiers 1&amp;2 hybrid · <code>catalog_lookup(...)</code> → exact &amp; aggregate.</p>
+  <div class="callout"><strong>Why BM25:</strong> dense embeddings blur exact-match tokens (product codes, brand/model names, SKUs); a BM25 index covers them. <code>pg_search</code> gives true Okapi BM25 inside Postgres (<code>USING bm25</code> + <code>@@@</code> + <code>paradedb.score()</code>); <code>pgvector</code> gives dense ANN (HNSW). We fetch top-N from each and fuse with <strong>Reciprocal Rank Fusion</strong> in the app. <strong>No sync problem:</strong> vectors, BM25 index, filter columns, and the source-of-truth row all live in the same table — update once.</div>
+
+  <h2 style="margin-top:26px">Catalog data &amp; ingestion</h2>
+  <p>Seed data: Kaggle <code>mewbius/ecommerce-products</code> (an L.L.Bean scrape, ~2020). The labeled subset → <strong>242 clean products across 53 categories</strong>. A larger ~50k unlabeled set is available for scale once categorized.</p>
+
+  <div class="callout warn"><strong>Source-data reality:</strong> the raw data has <strong>no price, stock, brand, or images</strong>, fields are stringified lists, <code>fulldescription</code> is full of HTML/CSS, <code>itemid</code> is ~30% missing, and the product <code>url</code>s are dead (redirect to a generic page). All of this is handled in the cleaning + enrichment pipeline below.</div>
+
+  <h3>Field mapping</h3>
+  <table>
+    <tr><th>Destination</th><th>Fields</th></tr>
+    <tr><td><strong>Embed</strong> (pgvector) + <strong>BM25</strong> (search_text)</td><td><code>name</code> + cleaned <code>description</code> + <code>colors</code> + <code>category</code> + <code>tags</code></td></tr>
+    <tr><td><strong>Payload / SQL filters</strong></td><td><code>product_id</code>, <code>category</code>, <code>brand</code>, <code>gender</code>, <code>price</code>, <code>in_stock</code>, <code>stock_quantity</code>, <code>rating</code>, <code>colors</code></td></tr>
+    <tr><td><strong style="color:var(--amber)">Synthetic</strong> (flagged, deterministic)</td><td><code>price</code>, <code>in_stock</code>, <code>stock_quantity</code>, <code>rating</code>, <code>image_url</code> (placeholder) — seeded by <code>product_id</code>, stable across runs</td></tr>
+    <tr><td><strong style="color:var(--rose)">Neutralized</strong></td><td>dead <code>url</code> → kept as reference-only <code>source_url</code>; serve internal <code>product_url</code> instead</td></tr>
+    <tr><td><strong>Needs real source</strong></td><td>real images, real price/stock, verified brand — before production</td></tr>
+  </table>
+
+  <h3>Ingestion flow</h3>
+  <svg viewBox="0 0 900 96" font-size="11.5">
+    <defs><marker id="a6" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#2563eb"/></marker></defs>
+    <rect x="6"   y="28" width="150" height="46" rx="8" fill="#f1f5f9" stroke="#334155"/><text x="81" y="48" text-anchor="middle">Raw CSV</text><text x="81" y="64" text-anchor="middle" fill="#475569">Kaggle dump</text>
+    <rect x="188" y="28" width="190" height="46" rx="8" fill="#fffbeb" stroke="#b45309"/><text x="283" y="46" text-anchor="middle">prepare_catalog.py</text><text x="283" y="63" text-anchor="middle" fill="#475569">parse·clean·dedup·enrich</text>
+    <rect x="410" y="28" width="150" height="46" rx="8" fill="#ecfdf5" stroke="#0d9488"/><text x="485" y="48" text-anchor="middle">catalog.json</text><text x="485" y="64" text-anchor="middle" fill="#475569">app-ready artifact</text>
+    <rect x="592" y="28" width="150" height="46" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="667" y="48" text-anchor="middle">Postgres</text><text x="667" y="64" text-anchor="middle" fill="#475569">products (upsert)</text>
+    <rect x="774" y="28" width="120" height="46" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="834" y="48" text-anchor="middle">ParadeDB</text><text x="834" y="64" text-anchor="middle" fill="#475569">embed + BM25 idx</text>
+    <line x1="156" y1="51" x2="186" y2="51" stroke="#2563eb" marker-end="url(#a6)"/>
+    <line x1="378" y1="51" x2="408" y2="51" stroke="#2563eb" marker-end="url(#a6)"/>
+    <line x1="560" y1="51" x2="590" y2="51" stroke="#2563eb" marker-end="url(#a6)"/>
+    <line x1="742" y1="51" x2="772" y2="51" stroke="#2563eb" marker-end="url(#a6)"/>
+    <text x="450" y="14" text-anchor="middle" fill="#475569">Re-running on a new CSV upserts by product_id — Postgres updated, changed rows re-embedded, payloads patched.</text>
+  </svg>
+
+  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow</span><span>Page 5</span></div>
+</div>
+
 <!-- ============ DATA MODEL + STACK + PHASES ============ -->
 <div class="page break">
-  <h2>4 · Data model (Postgres)</h2>
+  <h2>5 · Data model (Postgres)</h2>
   <table>
     <tr><th>Table</th><th>Key columns</th><th>Notes</th></tr>
+    <tr><td><code>products</code></td><td>product_id (pk), sku, name, brand, category, gender, colors[], description, tags[], price, in_stock, stock_quantity, rating, image_url, product_url, search_text, embedding vector(1024)</td><td>Single source of truth; loaded from <code>catalog.json</code> (upsert). Carries its own BM25 index + pgvector column — no external mirror.</td></tr>
     <tr><td><code>conversations</code></td><td>id, session_id, customer_email, customer_name, phone, status, ai_enabled, created_at</td><td><code>ai_enabled</code> lets the panel mute the bot for a thread (cheap future handoff)</td></tr>
     <tr><td><code>messages</code></td><td>id, conversation_id, role, content, tool_calls, created_at</td><td>Source of truth for the admin panel; humans append rows here</td></tr>
     <tr><td><code>leads</code></td><td>id, conversation_id, email, name, phone, interest, signals(jsonb), priority, score, updated_at</td><td>Upserted silently by the lead extractor (Flow B)</td></tr>
@@ -298,12 +354,13 @@ vector_store.as_retriever(search_type=<span class="s">"similarity_score_threshol
   </table>
   <div class="callout warn"><strong>Memory model:</strong> the LangGraph Postgres checkpointer holds the agent's working state; your own <code>messages</code> table is the canonical, admin-readable transcript. Persist each turn to both (or derive the transcript from thread state). Since human handoff is "no special handling," nothing more is needed in v1.</div>
 
-  <h2>5 · Technology stack</h2>
+  <h2>6 · Technology stack</h2>
   <p>
     <span class="tag">FastAPI (SSE streaming)</span>
     <span class="tag">LangChain 1.x · create_agent</span>
     <span class="tag">LangGraph 1.x · Postgres checkpointer</span>
-    <span class="tag">Qdrant · langchain-qdrant</span>
+    <span class="tag">ParadeDB (Postgres + pg_search + pgvector)</span>
+    <span class="tag">Hybrid: dense (pgvector) + BM25 (pg_search), app-side RRF</span>
     <span class="tag">Postgres</span>
     <span class="tag">Anthropic / OpenAI</span>
     <span class="tag">Reranker (Cohere / FlashRank)</span>
@@ -312,10 +369,11 @@ vector_store.as_retriever(search_type=<span class="s">"similarity_score_threshol
   </p>
   <p class="meta">All core packages already present in <code>pyproject.toml</code>. New: a reranker package and RAGAS for evaluation.</p>
 
-  <h2>6 · Build phases</h2>
+  <h2>7 · Build phases</h2>
   <table>
     <tr><th>Phase</th><th>Deliverable</th></tr>
-    <tr><td><span class="num">1</span>Foundations</td><td>Postgres schema + migrations; chunk &amp; index policies/products into Qdrant (sectioned chunking, metadata tags)</td></tr>
+    <tr><td><span class="num">0</span>Catalog data <span style="color:var(--teal);font-weight:600">✓ done</span></td><td>Clean + enrich Kaggle dump → <code>catalog.json</code> (242 products: parsed lists, stripped HTML, generated IDs, synthetic price/stock/rating + placeholder images)</td></tr>
+    <tr><td><span class="num">1</span>Foundations <span style="color:var(--teal);font-weight:600">✓ done</span></td><td>ParadeDB via docker-compose; <code>products</code> schema + BM25/HNSW indexes; load <code>catalog.json</code> (242); Cohere embeddings; RRF hybrid search verified</td></tr>
     <tr><td><span class="num">2</span>Retrieval tools</td><td><code>search_policies</code> &amp; <code>search_products</code> with the Retrieval Quality Layer (filter→over-fetch→rerank→threshold)</td></tr>
     <tr><td><span class="num">3</span>Agent core</td><td><code>create_agent</code> + system prompt (persona, scope guardrail) + checkpointer; FastAPI SSE <code>/chat</code></td></tr>
     <tr><td><span class="num">4</span>Complaints</td><td><code>create_ticket</code> / <code>lookup_ticket</code> tools + confirmation behavior (Flow C)</td></tr>
@@ -325,7 +383,7 @@ vector_store.as_retriever(search_type=<span class="s">"similarity_score_threshol
 
   <div class="callout"><strong>Next step:</strong> turn these phases into a detailed, test-first implementation plan (one task per deliverable) before writing code.</div>
 
-  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow · Approach A</span><span>Page 5</span></div>
+  <div class="footer"><span>E-commerce Sales Agent — Architecture &amp; Data Flow · Approach A</span><span>Page 6</span></div>
 </div>
 
 </body>

@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Trailhead Outfitters — Shop Assistant</title>
+<style>
+  :root{
+    --bg:#0f172a; --panel:#ffffff; --ink:#0f172a; --muted:#64748b;
+    --brand:#0d9488; --brand-d:#0f766e; --user:#0d9488; --bot:#f1f5f9;
+    --line:#e2e8f0;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    background:linear-gradient(160deg,#0f172a,#134e4a); color:var(--ink);
+    display:flex; align-items:center; justify-content:center; padding:16px;
+  }
+  .chat{
+    width:100%; max-width:480px; height:min(720px,94vh); background:var(--panel);
+    border-radius:18px; box-shadow:0 24px 60px rgba(0,0,0,.35); display:flex; flex-direction:column; overflow:hidden;
+  }
+  header{
+    background:var(--brand); color:#fff; padding:16px 20px; display:flex; align-items:center; gap:12px;
+  }
+  header .logo{width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.18);
+    display:grid;place-items:center;font-size:20px}
+  header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:-.2px}
+  header p{margin:2px 0 0;font-size:12px;opacity:.85}
+  .status{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:11px;opacity:.9}
+  .dot{width:8px;height:8px;border-radius:50%;background:#86efac;box-shadow:0 0 0 3px rgba(134,239,172,.25)}
+  #log{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:12px;background:#fafafa}
+  .msg{max-width:84%;padding:10px 14px;border-radius:14px;font-size:14px;line-height:1.5;white-space:pre-wrap;word-wrap:break-word}
+  .msg.user{align-self:flex-end;background:var(--user);color:#fff;border-bottom-right-radius:4px}
+  .msg.bot{align-self:flex-start;background:var(--bot);color:var(--ink);border-bottom-left-radius:4px}
+  .msg.bot.err{background:#fff1f2;color:#9f1239}
+  .typing{align-self:flex-start;background:var(--bot);border-radius:14px;border-bottom-left-radius:4px;padding:12px 16px;display:flex;gap:4px}
+  .typing span{width:7px;height:7px;border-radius:50%;background:#94a3b8;animation:b 1.2s infinite}
+  .typing span:nth-child(2){animation-delay:.2s}.typing span:nth-child(3){animation-delay:.4s}
+  @keyframes b{0%,60%,100%{opacity:.3;transform:translateY(0)}30%{opacity:1;transform:translateY(-4px)}}
+  .suggest{display:flex;flex-wrap:wrap;gap:8px;padding:0 18px 6px;background:#fafafa}
+  .suggest button{font-size:12px;color:var(--brand-d);background:#ecfdf5;border:1px solid #99f6e4;
+    padding:6px 10px;border-radius:20px;cursor:pointer}
+  .suggest button:hover{background:#d1fae5}
+  form{display:flex;gap:8px;padding:14px;border-top:1px solid var(--line);background:#fff}
+  #input{flex:1;border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none}
+  #input:focus{border-color:var(--brand)}
+  button.send{background:var(--brand);color:#fff;border:none;border-radius:12px;padding:0 18px;font-size:14px;font-weight:600;cursor:pointer}
+  button.send:disabled{opacity:.5;cursor:not-allowed}
+</style>
+</head>
+<body>
+  <div class="chat">
+    <header>
+      <div class="logo">🏔️</div>
+      <div>
+        <h1>Trailhead Outfitters</h1>
+        <p>Shop assistant</p>
+      </div>
+      <div class="status"><span class="dot"></span>online</div>
+    </header>
+
+    <div id="log"></div>
+
+    <div class="suggest" id="suggest">
+      <button>Warm waterproof boots under $150</button>
+      <button>Something for camping in winter</button>
+      <button>Show me Merrell shoes</button>
+    </div>
+
+    <form id="form" autocomplete="off">
+      <input id="input" placeholder="Ask about products…" autofocus />
+      <button class="send" id="send" type="submit">Send</button>
+    </form>
+  </div>
+
+<script>
+  // crypto.randomUUID exists only in secure contexts (https / localhost); fall back otherwise
+  const sessionId = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : "s-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  const log = document.getElementById("log");
+  const form = document.getElementById("form");
+  const input = document.getElementById("input");
+  const sendBtn = document.getElementById("send");
+  const suggest = document.getElementById("suggest");
+
+  function bubble(text, cls){
+    const div = document.createElement("div");
+    div.className = "msg " + cls;
+    div.textContent = text;               // textContent = no XSS
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function typing(){
+    const t = document.createElement("div");
+    t.className = "typing";
+    t.innerHTML = "<span></span><span></span><span></span>";
+    log.appendChild(t);
+    log.scrollTop = log.scrollHeight;
+    return t;
+  }
+
+  async function send(text){
+    bubble(text, "user");
+    input.value = "";
+    sendBtn.disabled = true; input.disabled = true;
+    suggest.style.display = "none";
+    const t = typing();
+    try{
+      const res = await fetch("/api/chat", {
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ session_id: sessionId, message: text })
+      });
+      const data = await res.json();
+      t.remove();
+      bubble(data.reply || "(no response)", "bot");
+    }catch(err){
+      t.remove();
+      bubble("⚠️ Network error — is the server running?", "bot err");
+    }finally{
+      sendBtn.disabled = false; input.disabled = false; input.focus();
+    }
+  }
+
+  form.addEventListener("submit", (e)=>{
+    e.preventDefault();
+    const text = input.value.trim();
+    if(text) send(text);
+  });
+
+  suggest.querySelectorAll("button").forEach(b=>{
+    b.addEventListener("click", ()=> send(b.textContent));
+  });
+
+  // greeting
+  bubble("Hi! 👋 I'm your shop assistant. Tell me what you're looking for and I'll find the right gear.", "bot");
+</script>
+</body>
+</html>

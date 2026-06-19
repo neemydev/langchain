@@ -11,3 +11,12 @@ __pycache__/
 # os junk
 .DS_Store
 Thumbs.db
+# Large raw Kaggle dumps (keep classified seed, ignore the 37MB full files)
+backend/data/kaggle/productsfull.csv
+backend/data/kaggle/productsfull2.csv
+!.env.example
+!**/.env.example
+
+# Large raw Kaggle dumps in ecom-rag (keep classified seed)
+ecom-rag/data/kaggle/productsfull.csv
+ecom-rag/data/kaggle/productsfull2.csv
